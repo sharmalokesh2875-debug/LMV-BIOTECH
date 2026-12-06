@@ -160,7 +160,7 @@ const fmt=(v,d=2)=>v===null||v===undefined?'—':(+v).toFixed(d);
 let me=null,P=[],cur=null,step=0,view='list',q={s:'',acs:'',st:'',by:'',sort:'_mod',dir:-1};
 const load=()=>P=ld('pts',[]);
 let cloudChannel=null, cloudTimers=new Map(), cloudReady=false, cloudLoading=false;
-const TEAM_IDS=['d3026b07-cb91-42a9-b4a5-266820187cfa','1f67e9fb-e8e8-4d3f-b20b-ee553b3f4a83','fa764c73-3af4-4f05-a32e-7b047bd2d25ff'];
+const TEAM_IDS=['d3026b07-cb91-42a9-b4a5-266820187cfa','1f67e9fb-e8e8-4d3f-b20b-ee553b3f4a83','fa764c73-3af4-4f05-a32e-7b047bd2d5ff'];
 function memberRole(user){return user&&TEAM_IDS.includes(user.id)?(user.id===TEAM_IDS[0]?'Administrator':'Researcher'):null}
 function memberName(user){const map={};map[TEAM_IDS[0]]='Lokesh Sharma';map[TEAM_IDS[1]]='Megh Patel';map[TEAM_IDS[2]]='Vishal Vasita';return map[user.id]||user.email||'Researcher'}
 async function cloudUpsert(rec){
