@@ -160,9 +160,6 @@ const fmt=(v,d=2)=>v===null||v===undefined?'—':(+v).toFixed(d);
 let me=null,P=[],cur=null,step=0,view='list',q={s:'',acs:'',st:'',by:'',sort:'_mod',dir:-1};
 const load=()=>P=ld('pts',[]);
 let cloudChannel=null, cloudTimers=new Map(), cloudReady=false, cloudLoading=false;
-const TEAM_IDS=['d3026b07-cb91-42a9-b4a5-266820187cfa','1f67e9fb-e8e8-4d3f-b20b-ee553b3f4a83','fa764c73-3af4-4f05-a32e-7b047bd2d5ff'];
-function memberRole(user){return user&&TEAM_IDS.includes(user.id)?(user.id===TEAM_IDS[0]?'Administrator':'Researcher'):null}
-function memberName(user){const map={};map[TEAM_IDS[0]]='Lokesh Sharma';map[TEAM_IDS[1]]='Megh Patel';map[TEAM_IDS[2]]='Vishal Vasita';return map[user.id]||user.email||'Researcher'}
 async function cloudUpsert(rec){
  if(!authClient||!me||!cloudReady)return;
  const {error}=await authClient.from('patient_records').upsert({id:String(rec.id),record:rec,updated_by:me[0],updated_at:rec._mod||new Date().toISOString()},{onConflict:'id'});
@@ -352,10 +349,14 @@ document.addEventListener('input',e=>{const t=e.target;
  else if('restore' in t.dataset){const f=t.files[0];if(!f)return;f.text().then(async x=>{try{const b=JSON.parse(x);if(!Array.isArray(b.patients))throw 0;if(!confirm('Merge '+b.patients.length+' records? Existing records with the same ID are kept unless the backup is newer.'))return;b.patients.forEach(r=>{const i=P.findIndex(p=>p.id===r.id);if(i<0)P.push(r);else if((r._mod||'')>(P[i]._mod||''))P[i]=r});sv('pts',P);if(cloudReady){const {error}=await authClient.from('patient_records').upsert(b.patients.map(r=>({id:String(r.id),record:r,updated_by:me[0],updated_at:r._mod||new Date().toISOString()})),{onConflict:'id'});if(error)throw error}toast('Restored');render()}catch(_){toast('Not a valid backup file')}})}});
 async function applyAuthUser(user){
  if(!user){if(cloudChannel&&authClient)authClient.removeChannel(cloudChannel);cloudChannel=null;cloudReady=false;me=null;P=[];render();return}
- const role=memberRole(user);
- if(!role){await authClient.auth.signOut();me=null;P=[];render();toast('This account is not authorized for this study');return}
- const display=memberName(user);
- me=[user.id,display,role];load();view='list';render();await initCloudData();
+ try{
+  const {data:member,error}=await authClient.from('lmv_team_members').select('display_name').eq('user_id',user.id).maybeSingle();
+  if(error)throw error;
+  if(!member){await authClient.auth.signOut();me=null;P=[];render();toast('This account is not authorized for this study');return}
+  const display=member.display_name||user.email||'Researcher';
+  const role=display==='Lokesh Sharma'?'Administrator':'Researcher';
+  me=[user.id,display,role];load();view='list';render();await initCloudData();
+ }catch(e){console.error('Team membership check failed',e);me=null;P=[];render();toast('Could not verify team access: '+(e.message||e))}
 }
 document.addEventListener('change',e=>{const t=e.target;if(t.dataset.k&&t.tagName==='SELECT'&&['p2y','ac'].indexOf(t.dataset.k)<0){/* selects can drive conditional UI */}if(t.dataset.c&&['m2','m3','m9'].includes(t.dataset.c))render()});
 if(authClient){
