@@ -350,11 +350,11 @@ document.addEventListener('input',e=>{const t=e.target;
 async function applyAuthUser(user){
  if(!user){if(cloudChannel&&authClient)authClient.removeChannel(cloudChannel);cloudChannel=null;cloudReady=false;me=null;P=[];render();return}
  try{
-  const {data:member,error}=await authClient.from('lmv_team_members').select('display_name').eq('user_id',user.id).maybeSingle();
+  const {data:member,error}=await authClient.from('lmv_team_members').select('display_name,role').eq('user_id',user.id).maybeSingle();
   if(error)throw error;
   if(!member){await authClient.auth.signOut();me=null;P=[];render();toast('This account is not authorized for this study');return}
   const display=member.display_name||user.email||'Researcher';
-  const role=display==='Lokesh Sharma'?'Administrator':'Researcher';
+  const role=member.role||'Administrator';
   me=[user.id,display,role];load();view='list';render();await initCloudData();
  }catch(e){console.error('Team membership check failed',e);me=null;P=[];render();toast('Could not verify team access: '+(e.message||e))}
 }
