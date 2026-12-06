@@ -159,8 +159,68 @@ const fmt=(v,d=2)=>v===null||v===undefined?'—':(+v).toFixed(d);
 // ---- state
 let me=null,P=[],cur=null,step=0,view='list',q={s:'',acs:'',st:'',by:'',sort:'_mod',dir:-1};
 const load=()=>P=ld('pts',[]);
+let cloudChannel=null, cloudTimers=new Map(), cloudReady=false, cloudLoading=false;
+const TEAM_IDS=['d3026b07-cb91-42a9-b4a5-266820187cfa','1f67e9fb-e8e8-4d3f-b20b-ee553b3f4a83','fa764c73-3af4-4f05-a32e-7b047bd2d25ff'];
+function memberRole(user){return user&&TEAM_IDS.includes(user.id)?(user.id===TEAM_IDS[0]?'Administrator':'Researcher'):null}
+function memberName(user){const map={};map[TEAM_IDS[0]]='Lokesh Sharma';map[TEAM_IDS[1]]='Megh Patel';map[TEAM_IDS[2]]='Vishal Vasita';return map[user.id]||user.email||'Researcher'}
+async function cloudUpsert(rec){
+ if(!authClient||!me||!cloudReady)return;
+ const {error}=await authClient.from('patient_records').upsert({id:String(rec.id),record:rec,updated_by:me[0],updated_at:rec._mod||new Date().toISOString()},{onConflict:'id'});
+ if(error){console.error('Cloud save failed',error);toast('Cloud save failed: '+error.message);return false}
+ return true;
+}
+function queueCloudSave(rec){
+ if(!authClient||!cloudReady)return;
+ const id=String(rec.id);if(cloudTimers.has(id))clearTimeout(cloudTimers.get(id));
+ cloudTimers.set(id,setTimeout(async()=>{cloudTimers.delete(id);await cloudUpsert(rec)},450));
+}
+function applyCloudRows(rows){
+ const remote=(rows||[]).map(x=>x.record).filter(Boolean);
+ P=remote;sv('pts',P);
+ if(cur){const latest=P.find(x=>x.id===cur.id);if(latest&&view==='form'&&latest._mod!==cur._mod){cur=JSON.parse(JSON.stringify(latest));autoFill(cur)}}
+ render();
+}
+async function initCloudData(){
+ if(!authClient||!me||cloudLoading)return;cloudLoading=true;cloudReady=false;
+ try{
+  const {data:rows,error}=await authClient.from('patient_records').select('id,record,updated_at');
+  if(error)throw error;
+  const remote=(rows||[]).map(x=>x.record).filter(Boolean);
+  const local=ld('pts',[]);
+  if(remote.length===0&&local.length){
+   const {error:impErr}=await authClient.from('patient_records').upsert(local.map(r=>({id:String(r.id),record:r,updated_by:me[0],updated_at:r._mod||new Date().toISOString()})),{onConflict:'id'});
+   if(impErr)throw impErr;
+   P=local;
+   toast('Existing local records imported to cloud');
+  }else if(remote.length){
+   P=remote;
+   // Preserve any local records not yet present remotely, and newer local edits.
+   const byId=new Map(remote.map(r=>[r.id,r]));
+   const pending=[];
+   for(const r of local){const old=byId.get(r.id);if(!old||(r._mod||'')>(old._mod||'')){byId.set(r.id,r);pending.push(r)}}
+   if(pending.length){
+    const {error:mergeErr}=await authClient.from('patient_records').upsert(pending.map(r=>({id:String(r.id),record:r,updated_by:me[0],updated_at:r._mod||new Date().toISOString()})),{onConflict:'id'});
+    if(mergeErr)throw mergeErr;
+   }
+   P=[...byId.values()];
+  }else P=[];
+  sv('pts',P);cloudReady=true;view='list';render();
+  if(cloudChannel)authClient.removeChannel(cloudChannel);
+  cloudChannel=authClient.channel('patient-records-live')
+   .on('postgres_changes',{event:'*',schema:'public',table:'patient_records'},payload=>{
+     if(payload.new&&payload.new.updated_by===me?.[0])return;
+     if(payload.eventType==='DELETE'){P=P.filter(r=>r.id!==payload.old.id)}
+     else if(payload.new&&payload.new.record){
+       const incoming=payload.new.record,idx=P.findIndex(r=>r.id===incoming.id);
+       if(idx<0)P.push(incoming);else if((incoming._mod||'')>=(P[idx]._mod||''))P[idx]=incoming;
+     }
+     sv('pts',P);render();
+   }).subscribe();
+ }catch(e){console.error(e);toast('Cloud connection error: '+(e.message||e));P=ld('pts',[]);render()}
+ finally{cloudLoading=false}
+}
 function persist(rec,action){rec._mod=new Date().toISOString();rec._modBy=me[1];rec._ver=(rec._ver||0)+1;(rec._h=rec._h||[]).push({t:rec._mod,u:me[1],a:action});
- const i=P.findIndex(x=>x.id===rec.id);if(i<0)P.push(rec);else P[i]=rec;return sv('pts',P)}
+ const i=P.findIndex(x=>x.id===rec.id);if(i<0)P.push(rec);else P[i]=rec;sv('pts',P);queueCloudSave(rec);return true}
 function nextSid(){const pre=ld('prefix','CDH');const n=P.map(p=>parseInt((p.sid||'').replace(/\D/g,''))||0);return pre+'-'+String(Math.max(0,...n)+1).padStart(3,'0')}
 function newPt(){cur={id:'p'+Date.now()+Math.random().toString(36).slice(2,6),sid:nextSid(),denr:new Date().toISOString().slice(0,10),inv:me[1],_by:me[1],_created:new Date().toISOString(),_status:'Draft'};step=0;view='form';render()}
 // ---- UI pieces
@@ -232,7 +292,7 @@ function dashHtml(){if(!P.length)return '<div class=card>No records yet. The das
  const cs=['plr','nlr','siri'].map(i=>'<div><b>'+i.toUpperCase()+'</b> <small class=mu>'+stats(P.map(p=>calc(p)[i]))+'</small></div>').join('');
  return '<div class=grid>'+tile('Enrolled',P.length)+tile('Completed CRFs',done)+tile('Incomplete',P.length-done)+tile('Pending verification',P.filter(p=>p._status==='Complete'&&!p._verified).length)+tile('Composite = Yes',k('Yes'))+tile('In-hospital deaths',P.filter(p=>p.o6==='Yes').length)+'</div><div class=card><b>Inflammatory indices</b>'+cs+'</div><div class=grid>'+dist('ACS type','acs',['STEMI','NSTEMI','UA'])+dist('Sex','sex',['Male','Female'])+dist('GRACE risk','gracec',['Low','Intermediate','High'])+dist('TIMI risk','timic',['Low','Intermediate','High'])+dist('HEART category','heartc',['0–3','4–6','7–10'])+dist('Killip class','killip',['I','II','III','IV'])+'</div><div class=card><b>Complications (Yes counts)</b>'+OUT.map(o=>'<div class=row><span style="width:240px">'+o[1]+'</span><b>'+P.filter(p=>p[o[0]]==='Yes').length+'</b><small class=mu>of '+P.filter(p=>p[o[0]]).length+' recorded</small></div>').join('')+'</div>'}
 function teamHtml(){return '<div class=card><div class=wrap><table><tr><th>Researcher</th><th>Entered</th><th>Completed</th><th>Drafts</th><th>Verified</th><th>Last activity</th></tr>'+USERS.map(u=>{const m=P.filter(p=>p._by===u[1]),l=P.flatMap(p=>(p._h||[]).filter(h=>h.u===u[1])).map(h=>h.t).sort().pop();return '<tr><td>'+u[1]+'</td><td>'+m.length+'</td><td>'+m.filter(p=>p._status==='Complete').length+'</td><td>'+m.filter(p=>p._status==='Draft').length+'</td><td>'+m.filter(p=>p._verified).length+'</td><td>'+(l?new Date(l).toLocaleString('en-IN'):'—')+'</td></tr>'}).join('')+'</table></div></div><div class=card><b>Recent edits</b>'+(P.flatMap(p=>(p._h||[]).map(h=>({...h,s:p.sid}))).sort((a,b)=>b.t<a.t?-1:1).slice(0,15).map(h=>'<div class=row><span style="width:150px">'+new Date(h.t).toLocaleString('en-IN')+'</span>'+esc(h.u)+' — '+h.a+' '+esc(h.s)+'</div>').join('')||'<span class=mu>No activity yet</span>')+'</div>'}
-function setHtml(){const adm=me[2]==='Administrator';return '<div class=card><b>Where your data lives</b><p>Records are saved in <b>this browser on this device</b>. They are <b>not yet shared</b> with Vishal, Megh or Lokesh on other devices. Use backup to move data. Sign-in PINs are a local convenience, not secure authentication.</p></div><div class=card><b>Backup</b><p class=mu>JSON backup holds everything including history; Excel is an export, not a backup.</p><div class=row><button data-act=bk>Download JSON backup</button><label class=btn style="display:inline-flex;align-items:center">Restore backup<input type=file accept=.json data-restore hidden></label></div></div>'+(adm?'<div class=card><b>Study settings (administrator)</b><div class=grid style="margin-top:8px"><div><label>Study ID prefix</label><input data-set=prefix value="'+esc(ld('prefix','CDH'))+'"></div><div><label>BP category basis for suggestion</label><select data-set=bpbasis>'+['Systolic','Diastolic'].map(x=>'<option'+(ld('bpbasis','Systolic')===x?' selected':'')+'>'+x+'</option>').join('')+'</select></div></div></div>':'')}
+function setHtml(){const adm=me[2]==='Administrator';return '<div class=card><b>Cloud database</b><p>Patient records sync through the shared Supabase database when connected. Keep JSON backups as an independent recovery copy. Cloud sync requires an internet connection.</p></div><div class=card><b>Backup</b><p class=mu>JSON backup holds everything including history; Excel is an export, not a backup.</p><div class=row><button data-act=bk>Download JSON backup</button><label class=btn style="display:inline-flex;align-items:center">Restore backup<input type=file accept=.json data-restore hidden></label></div></div>'+(adm?'<div class=card><b>Study settings (administrator)</b><div class=grid style="margin-top:8px"><div><label>Study ID prefix</label><input data-set=prefix value="'+esc(ld('prefix','CDH'))+'"></div><div><label>BP category basis for suggestion</label><select data-set=bpbasis>'+['Systolic','Diastolic'].map(x=>'<option'+(ld('bpbasis','Systolic')===x?' selected':'')+'>'+x+'</option>').join('')+'</select></div></div></div>':'')}
 // ---- export
 function rowsOut(){return P.map(p=>({...p,_comp:comp(p),_stay:stay(p)}))}
 async function dl(name,blob){try{const d=await (window.claude?.use?window.claude.use('downloads'):null);if(d){await d.save({filename:name,data:blob});return}}catch(e){if(e&&e.code==='declined')return}
@@ -289,13 +349,13 @@ document.addEventListener('input',e=>{const t=e.target;
  else if(t.dataset.c){cur[t.dataset.c]=t.checked;autoFill(cur);save();side()}
  else if(t.dataset.q){q[t.dataset.q]=t.value;const p=t.selectionStart;render();const n=$('[data-q='+t.dataset.q+']');if(n&&n.type==='text'||n&&!n.tagName.includes('SELECT')){n.focus();try{n.setSelectionRange(p,p)}catch(_){}}}
  else if(t.dataset.set){sv(t.dataset.set,t.value);toast('Setting saved')}
- else if('restore' in t.dataset){const f=t.files[0];if(!f)return;f.text().then(x=>{try{const b=JSON.parse(x);if(!Array.isArray(b.patients))throw 0;if(!confirm('Merge '+b.patients.length+' records? Existing records with the same ID are kept unless the backup is newer.'))return;b.patients.forEach(r=>{const i=P.findIndex(p=>p.id===r.id);if(i<0)P.push(r);else if((r._mod||'')>(P[i]._mod||''))P[i]=r});sv('pts',P);toast('Restored');render()}catch(_){toast('Not a valid backup file')}})}});
-function applyAuthUser(user){
- if(!user){me=null;P=[];render();return}
- const meta=user.user_metadata||{};
- const role=meta.role==='Administrator'?'Administrator':'Researcher';
- const display=meta.full_name||user.email||'Researcher';
- me=[user.id,display,role];load();view='list';render();
+ else if('restore' in t.dataset){const f=t.files[0];if(!f)return;f.text().then(async x=>{try{const b=JSON.parse(x);if(!Array.isArray(b.patients))throw 0;if(!confirm('Merge '+b.patients.length+' records? Existing records with the same ID are kept unless the backup is newer.'))return;b.patients.forEach(r=>{const i=P.findIndex(p=>p.id===r.id);if(i<0)P.push(r);else if((r._mod||'')>(P[i]._mod||''))P[i]=r});sv('pts',P);if(cloudReady){const {error}=await authClient.from('patient_records').upsert(b.patients.map(r=>({id:String(r.id),record:r,updated_by:me[0],updated_at:r._mod||new Date().toISOString()})),{onConflict:'id'});if(error)throw error}toast('Restored');render()}catch(_){toast('Not a valid backup file')}})}});
+async function applyAuthUser(user){
+ if(!user){if(cloudChannel&&authClient)authClient.removeChannel(cloudChannel);cloudChannel=null;cloudReady=false;me=null;P=[];render();return}
+ const role=memberRole(user);
+ if(!role){await authClient.auth.signOut();me=null;P=[];render();toast('This account is not authorized for this study');return}
+ const display=memberName(user);
+ me=[user.id,display,role];load();view='list';render();await initCloudData();
 }
 document.addEventListener('change',e=>{const t=e.target;if(t.dataset.k&&t.tagName==='SELECT'&&['p2y','ac'].indexOf(t.dataset.k)<0){/* selects can drive conditional UI */}if(t.dataset.c&&['m2','m3','m9'].includes(t.dataset.c))render()});
 if(authClient){
